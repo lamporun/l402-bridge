@@ -1,6 +1,6 @@
 // @ts-check
 import assert from "node:assert/strict";
-import { mkdtempSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -27,6 +27,7 @@ test("settings are checked before anything starts", () => {
 		[{ walletUrl: WALLET, port: 70_000 }, /port/],
 		[{ walletUrl: WALLET, host: "0.0.0.0" }, /access key/],
 		[{ walletUrl: WALLET, host: "0.0.0.0", accessKey: "short" }, /16 characters/],
+		[{ walletUrl: WALLET, receipts: false, stopOnReceiptProblem: true }, /needs the receipt checks/],
 	];
 	for (const [options, message] of refused) {
 		assert.throws(() => resolveSettings(/** @type {any} */ (options)), (err) => err instanceof ConfigError && message.test(err.message));
@@ -69,6 +70,51 @@ test("a started bridge pays, serves, reports and closes", async () => {
 		await seller.close();
 	}
 	await assert.rejects(fetch(`${bridge.url}/models`));
+});
+
+test("a stop left by a receipt problem holds across a restart until --resume-payments", async () => {
+	const seller = await startSeller();
+	const wallet = fakeWallet(seller.preimages);
+	const dataDir = join(mkdtempSync(join(tmpdir(), "l402-start-")), "data");
+	mkdirSync(dataDir, { mode: 0o700 });
+	const stop = { at: "2026-12-11T10:00:00.000Z", problem: "m: debited 335 tokens, its usage at its rates costs 334" };
+	writeFileSync(join(dataDir, "receipts.json"), JSON.stringify({ issuer: null, tokens: {}, problems: [stop], stopped: stop }));
+	const client = { ...wallet, getInfo: async () => ({ alias: "Test wallet", methods: ["pay_invoice"] }) };
+	const ask = (/** @type {string} */ url) =>
+		fetch(`${url}/chat/completions`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ model: "acme/Fast-1", messages: [{ role: "user", content: "hi" }] }),
+		});
+
+	/** @param {object} extra */
+	const start = (extra) => startBridge({ client, sellerBase: seller.base, port: 0, dataDir, log: () => {}, stopOnReceiptProblem: true, ...extra });
+	try {
+		const stopped = await start({});
+		try {
+			assert.deepEqual(stopped.guard.stopped, stop);
+			const res = await ask(stopped.url);
+			assert.equal(res.status, 402);
+			assert.match((await res.json()).error.message, /new payments are stopped/);
+			assert.equal(wallet.paid.length, 0);
+			const status = await (await fetch(stopped.statusUrl)).json();
+			assert.deepEqual(status.limits.payments_stopped, stop);
+		} finally {
+			await stopped.close();
+		}
+
+		const resumed = await start({ resumePayments: true });
+		try {
+			assert.equal(resumed.guard.stopped, null);
+			assert.equal((await ask(resumed.url)).status, 200);
+			assert.equal(wallet.paid.length, 1);
+		} finally {
+			await resumed.close();
+		}
+		assert.equal(JSON.parse(readFileSync(join(dataDir, "receipts.json"), "utf8")).stopped, undefined);
+	} finally {
+		await seller.close();
+	}
 });
 
 test("a wallet connection that cannot pay is refused at start", async () => {

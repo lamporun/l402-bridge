@@ -412,6 +412,7 @@ export function createBridge(options) {
 					max_sats_per_payment: guard.maxSatsPerPayment,
 					max_sats_per_day: guard.maxSatsPerDay,
 					spent_today_sats: guard.spentToday(),
+					payments_stopped: guard.stopped,
 				},
 				bundles: await bundles(),
 				recent_payments: options.ledger.recent(10),

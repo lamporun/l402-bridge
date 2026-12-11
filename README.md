@@ -159,6 +159,8 @@ It throws a `ConfigError` for a setting it refuses (no wallet, a seller without 
 | `--allow-origin <origin>` | | Let a browser app at this origin call the bridge. Repeatable. |
 | `--data-dir <dir>` | `~/.l402-bridge` | Where paid tokens and the payment log are kept. |
 | `--no-receipts` | | Do not check the seller's signed receipts. |
+| `--stop-on-receipt-problem` | | Stop new payments after a receipt that doesn't check out. Bundles already paid keep working. |
+| `--resume-payments` | | Clear such a stop, once you have settled it with the seller. |
 | `--quiet` | | Log payments only. |
 
 `GET /l402/status` shows the wallet balance (if the connection may read it), the limits and today's spend, the bundles you hold with what is left of each (where the seller reports it), the last payments, and the receipts checked so far with any problem found.
@@ -187,6 +189,8 @@ When the seller signs [usage receipts](https://github.com/lamporun/l402-receipts
 (From a live run on lampo.run with a Minibits wallet, 25 November 2026. Completion tokens are debited at the output rate, twice the input rate for this model, hence 120 bundle tokens for 99 used.)
 
 It checks the seller's signature, that no receipt is missing from the bundle's history, that each balance follows from the one before, that each debit is exactly what the usage costs at the stated rates, and that a receipt reports the same usage as the answer itself. Anything that doesn't add up is logged with ⚠ and listed in `/l402/status`. Verified receipts are kept in `receipts.json`, so a receipt the seller changes later is caught too. Sellers without receipts are left alone.
+
+For an agent that runs unattended, add `--stop-on-receipt-problem`: the first receipt that doesn't check out stops new payments, so no new bundle is bought while a billing mismatch is open. Bundles already paid keep working, since they cost nothing more. The stop is saved in `receipts.json` and shown in `/l402/status`, so a restart doesn't lift it and neither can the agent, which only reaches the bridge's API. Once you have settled it with the seller, restart with `--resume-payments`. A receipt that hasn't arrived a few seconds after the answer counts as a problem too, so a seller whose receipt service is down also stops payments.
 
 ## Add an approval step with nwc-guard
 

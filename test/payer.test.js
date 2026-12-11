@@ -58,6 +58,23 @@ test("the guard's limits apply to the payer too", async () => {
 	assert.equal(wallet.paid.length, 0);
 });
 
+test("a stop after a receipt problem refuses every new payment", async () => {
+	const { payer, hash, wallet, guard } = fixture();
+	guard.stop({ at: "2026-12-11T10:00:00.000Z", problem: "m: debited 335 tokens, its usage at its rates costs 334" });
+	guard.stop({ at: "2026-12-11T11:00:00.000Z", problem: "a later problem" });
+	await assert.rejects(
+		payer.payInvoice({ invoice: invoiceFor(1_000, hash), amountSat: 1_000, challengeId: "c" }),
+		(err) =>
+			err instanceof PolicyError &&
+			err.code === "receipt_problem" &&
+			/debited 335 tokens/.test(err.message) &&
+			/Bundles already paid keep working/.test(err.message) &&
+			/--resume-payments/.test(err.message),
+	);
+	assert.equal(guard.stopped?.problem, "m: debited 335 tokens, its usage at its rates costs 334", "the first problem is the one kept");
+	assert.equal(wallet.paid.length, 0);
+});
+
 test("payments still in flight count against the daily limit", async () => {
 	const ledger = new Ledger(join(mkdtempSync(join(tmpdir(), "l402-payer-")), "payments.ndjson"));
 	const guard = new SpendGuard({ maxSatsPerPayment: 2_000, maxSatsPerDay: 3_000, ledger });

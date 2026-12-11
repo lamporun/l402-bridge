@@ -42,6 +42,8 @@ const LOOPBACK = ["127.0.0.1", "localhost", "::1"];
  *   allowedOrigins?: string[],
  *   dataDir?: string,
  *   receipts?: boolean,
+ *   stopOnReceiptProblem?: boolean,
+ *   resumePayments?: boolean,
  *   log?: (line: string) => void,
  *   chatter?: (line: string) => void,
  *   fetchFn?: typeof fetch,
@@ -98,6 +100,11 @@ export function resolveSettings(options) {
 	if (accessKey !== undefined && accessKey.length < 16) {
 		throw new ConfigError("the access key must be at least 16 characters");
 	}
+	const receipts = options.receipts !== false;
+	const stopOnReceiptProblem = options.stopOnReceiptProblem === true;
+	if (stopOnReceiptProblem && !receipts) {
+		throw new ConfigError("stopping on a receipt problem needs the receipt checks: drop --no-receipts");
+	}
 	if (!options.client) {
 		if (!options.walletUrl) {
 			throw new ConfigError("no wallet: give the bridge your wallet's Nostr Wallet Connect string");
@@ -119,7 +126,9 @@ export function resolveSettings(options) {
 		accessKey,
 		allowedOrigins: options.allowedOrigins ?? [],
 		dataDir: options.dataDir || join(homedir(), ".l402-bridge"),
-		receipts: options.receipts !== false,
+		receipts,
+		stopOnReceiptProblem,
+		resumePayments: options.resumePayments === true,
 	};
 }
 
@@ -217,8 +226,22 @@ export async function startBridge(options) {
 		});
 		const fetchFn = options.fetchFn ?? fetch;
 		const receipts = s.receipts
-			? new ReceiptChecker({ sellerOrigin: s.sellerOrigin, fetchFn, file: join(s.dataDir, "receipts.json"), log: say })
+			? new ReceiptChecker({
+					sellerOrigin: s.sellerOrigin,
+					fetchFn,
+					file: join(s.dataDir, "receipts.json"),
+					log: say,
+					onStop: s.stopOnReceiptProblem ? (reason) => guard.stop(reason) : undefined,
+				})
 			: undefined;
+		if (receipts && s.resumePayments && receipts.stopped()) {
+			say(`▶ payments resumed; they were stopped since ${receipts.stopped()?.at}`);
+			receipts.resume();
+		}
+		const leftStopped = receipts?.stopped();
+		if (s.stopOnReceiptProblem && leftStopped) {
+			guard.stop(leftStopped);
+		}
 
 		const server = createBridge({
 			sellerBase: s.sellerBase,

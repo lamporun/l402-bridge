@@ -160,6 +160,43 @@ test("an overcharge, a usage mismatch and a key change are reported", async (t) 
 	assert.match(k3.status().problems.map((p) => p.problem).join("\n"), /receipt key changed/);
 });
 
+test("with onStop, a problem stops payments, and the stop survives a restart until resumed", async (t) => {
+	const s = seller();
+	const dir = mkdtempSync(join(tmpdir(), "bridge-receipts-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, "receipts.json");
+	/** @type {{ at: string, problem: string }[]} */
+	const stops = [];
+	/** @type {string[]} */
+	const lines = [];
+	const c = new ReceiptChecker({ sellerOrigin: SELLER, fetchFn: s.fetchFn, file, log: (l) => lines.push(l), retryMs: [0], onStop: (r) => stops.push(r) });
+
+	// A good receipt stops nothing.
+	s.debit({ prompt: 100, cached: 0, completion: 200 });
+	await c.afterAnswer("m", s.t.stored, { prompt: 100, cached: 0, completion: 200 });
+	assert.equal(stops.length, 0);
+	assert.equal(c.stopped(), null);
+
+	// An overcharge stops payments; a later problem keeps the first one.
+	s.debit({ prompt: 100, cached: 0, completion: 200 }, 1);
+	await c.afterAnswer("m", s.t.stored, { prompt: 100, cached: 0, completion: 200 });
+	const first = stops[0].problem;
+	assert.match(first, /^m: receipt 2: /);
+	assert.match(lines.join("\n"), /new payments are stopped/);
+	c.problem("m: a later problem");
+	assert.equal(stops[stops.length - 1].problem, first);
+
+	// The stop is in the file, so a restart keeps it.
+	const again = new ReceiptChecker({ sellerOrigin: SELLER, fetchFn: s.fetchFn, file, log: () => {}, retryMs: [0] });
+	assert.equal(again.stopped()?.problem, first);
+
+	// Resuming clears it, and the verified history stays.
+	again.resume();
+	const third = new ReceiptChecker({ sellerOrigin: SELLER, fetchFn: s.fetchFn, file, log: () => {}, retryMs: [0] });
+	assert.equal(third.stopped(), null);
+	assert.equal(third.status().verified, 1);
+});
+
 test("sellers without receipts are left alone", async (t) => {
 	const k = checker({ ...seller(), fetchFn: async () => new Response("no", { status: 404 }) });
 	t.after(k.cleanup);

@@ -2,8 +2,9 @@
 // Spending limits. Every payment passes two gates: the buyer policy the paying
 // fetch asserts before it pays (right seller, amount under the per-payment
 // cap), and the guard the payer runs the payment through (daily cap, counted
-// together with payments still in flight, and a pause after a payment whose
-// outcome is unknown).
+// together with payments still in flight, a pause after a payment whose
+// outcome is unknown, and, when asked for, a stop after a receipt that did not
+// check out).
 
 import { PolicyError } from "./errors.js";
 import { formatSat, localDayStart } from "./util.js";
@@ -16,13 +17,14 @@ import { formatSat, localDayStart } from "./util.js";
  * LimitHints tell the user how to raise a limit, in the words of whatever
  * runs the bridge (command-line flags by default).
  *
- * @typedef {{ perPayment: (amountSat: number) => string, perDay: () => string }} LimitHints
+ * @typedef {{ perPayment: (amountSat: number) => string, perDay: () => string, resume?: () => string }} LimitHints
  */
 
 /** @type {LimitHints} */
 export const CLI_HINTS = {
 	perPayment: (amountSat) => `Restart l402-bridge with --max-sats-per-payment ${amountSat} to allow it, or pick a cheaper model.`,
 	perDay: () => "Raise it with --max-sats-per-day.",
+	resume: () => "Check /l402/status and settle it with the seller, then restart l402-bridge with --resume-payments.",
 };
 
 export class SpendGuard {
@@ -43,6 +45,8 @@ export class SpendGuard {
 		this.now = options.now ?? Date.now;
 		this.inFlight = 0;
 		this.pausedUntil = 0;
+		/** @type {{ at: string, problem: string } | null} */
+		this.stopped = null;
 	}
 
 	/** spentToday is what payments made since local midnight cost. */
@@ -58,6 +62,14 @@ export class SpendGuard {
 	check(amountSat) {
 		if (!Number.isFinite(amountSat) || amountSat <= 0) {
 			throw new PolicyError("the seller asked for a payment with no amount", "invalid_amount");
+		}
+		if (this.stopped) {
+			const resume = this.hints.resume ?? CLI_HINTS.resume;
+			throw new PolicyError(
+				`new payments are stopped: a receipt from the seller did not check out (${this.stopped.problem}). ` +
+					`Bundles already paid keep working. ${resume ? resume() : ""}`.trimEnd(),
+				"receipt_problem",
+			);
 		}
 		if (amountSat > this.maxSatsPerPayment) {
 			throw new PolicyError(
@@ -113,6 +125,17 @@ export class SpendGuard {
 	 */
 	pause(ms) {
 		this.pausedUntil = Math.max(this.pausedUntil, this.now() + ms);
+	}
+
+	/**
+	 * stop refuses every new payment until the bridge is restarted with the
+	 * stop cleared, after a receipt that did not check out. Only the first
+	 * problem is kept: it is the one to settle with the seller.
+	 *
+	 * @param {{ at: string, problem: string }} reason
+	 */
+	stop(reason) {
+		this.stopped ??= { at: reason.at, problem: reason.problem };
 	}
 }
 

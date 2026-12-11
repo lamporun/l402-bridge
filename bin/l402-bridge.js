@@ -47,6 +47,9 @@ Options:
                                  (default ~/.l402-bridge)
   --no-receipts                  do not check the seller's signed receipts
                                  (checked by default when the seller signs them)
+  --stop-on-receipt-problem      stop new payments after a receipt that does not
+                                 check out; paid bundles keep working
+  --resume-payments              clear such a stop, once settled with the seller
   --quiet                        log payments only
   -h, --help                     show this help
   -v, --version                  show the version
@@ -97,6 +100,8 @@ async function main() {
 				"wallet-file": { type: "string" },
 				"data-dir": { type: "string" },
 				"no-receipts": { type: "boolean" },
+				"stop-on-receipt-problem": { type: "boolean" },
+				"resume-payments": { type: "boolean" },
 				quiet: { type: "boolean" },
 				help: { type: "boolean", short: "h" },
 				version: { type: "boolean", short: "v" },
@@ -164,6 +169,8 @@ async function main() {
 		allowedOrigins: args["allow-origin"] ?? [],
 		dataDir: args["data-dir"] ?? env.L402_BRIDGE_DATA_DIR,
 		receipts: !args["no-receipts"],
+		stopOnReceiptProblem: args["stop-on-receipt-problem"] === true,
+		resumePayments: args["resume-payments"] === true,
 		log: say,
 		chatter: args.quiet ? () => {} : say,
 	}).catch((err) => fail(err instanceof Error ? err.message : String(err)));
@@ -177,7 +184,7 @@ async function main() {
   seller     ${bridge.sellerBase}
   wallet     ${bridge.walletLabel}${balance}
   limits     ${formatSat(bridge.maxSatsPerPayment)} sats per payment, ${formatSat(bridge.maxSatsPerDay)} sats per day (spent today: ${formatSat(bridge.guard.spentToday())})
-  status     ${bridge.statusUrl}
+${bridge.guard.stopped ? `  payments   STOPPED since ${bridge.guard.stopped.at}: ${bridge.guard.stopped.problem}\n             (restart with --resume-payments once settled with the seller)\n` : ""}  status     ${bridge.statusUrl}
 `);
 
 	const stop = () => bridge.close().finally(() => process.exit(0));

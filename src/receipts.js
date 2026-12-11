@@ -108,14 +108,18 @@ export class ReceiptChecker {
 	 * @param {(line: string) => void} o.log
 	 * @param {number[]} [o.retryMs] waits before each fetch, since the seller
 	 *   books a debit just after the answer ends
+	 * @param {(reason: { at: string, problem: string }) => void} [o.onStop]
+	 *   when set, the first problem stops new payments: it is kept in the
+	 *   file, so a restart keeps payments stopped until resume() clears it
 	 */
-	constructor({ sellerOrigin, fetchFn, file, log, retryMs = [400, 1500, 4000] }) {
+	constructor({ sellerOrigin, fetchFn, file, log, retryMs = [400, 1500, 4000], onStop }) {
 		this.sellerOrigin = sellerOrigin;
 		this.fetchFn = fetchFn;
 		this.file = file;
 		this.log = log;
 		this.retryMs = retryMs;
-		/** @type {{ issuer: string | null, tokens: Record<string, { last: Receipt, verified: number }>, problems: { at: string, problem: string }[] }} */
+		this.onStop = onStop;
+		/** @type {{ issuer: string | null, tokens: Record<string, { last: Receipt, verified: number }>, problems: { at: string, problem: string }[], stopped?: { at: string, problem: string } }} */
 		this.state = { issuer: null, tokens: {}, problems: [] };
 		try {
 			const saved = JSON.parse(readFileSync(file, "utf8"));
@@ -137,8 +141,29 @@ export class ReceiptChecker {
 
 	/** @param {string} problem */
 	problem(problem) {
-		this.state.problems = [{ at: new Date().toISOString(), problem }, ...this.state.problems].slice(0, 20);
+		const entry = { at: new Date().toISOString(), problem };
+		this.state.problems = [entry, ...this.state.problems].slice(0, 20);
 		this.log(`⚠ receipts: ${problem}`);
+		if (this.onStop) {
+			if (!this.state.stopped) {
+				this.state.stopped = entry;
+				this.log("⛔ new payments are stopped until you restart l402-bridge with --resume-payments");
+			}
+			this.save();
+			this.onStop(this.state.stopped);
+		}
+	}
+
+	/** The stop a problem left in the file, if any. */
+	stopped() {
+		return this.state.stopped ?? null;
+	}
+
+	/** resume clears a stop left by an earlier problem. */
+	resume() {
+		if (!this.state.stopped) return;
+		delete this.state.stopped;
+		this.save();
 	}
 
 	/** The seller's receipt service, or null when it has none. */
